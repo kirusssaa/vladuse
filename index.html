@@ -1,0 +1,369 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#020309">
+<title>Для Влады</title>
+<meta name="claude:search" content="Открытка со звёздным ночным небом. При прокрутке страницы звёзды слетаются и складываются в слова, а в конце — в сердце. Реалистичное небо с Млечным Путём, мерцанием, падающими звёздами и силуэтом холмов. Похоже на романтическую анимированную валентинку.">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@fontsource/comfortaa@5.0.20/cyrillic-700.css">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@fontsource/comfortaa@5.0.20/cyrillic-400.css">
+<style>
+:root{color-scheme:dark}
+*{box-sizing:border-box}
+html{scroll-snap-type:y mandatory;scrollbar-width:none;overscroll-behavior:none;background:#020309}
+html::-webkit-scrollbar{display:none}
+body{margin:0;background:#020309;color:#e6e8ff;font-family:Comfortaa,"Trebuchet MS",sans-serif;-webkit-tap-highlight-color:transparent;overflow-x:hidden}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+<style>
+#sky{position:fixed;left:0;top:0;width:100vw;height:100vh;display:block;z-index:0;pointer-events:none}
+main{position:relative;z-index:1}
+section{height:100vh;height:100svh;scroll-snap-align:start;scroll-snap-stop:always}
+#hint{position:fixed;left:0;right:0;bottom:calc(15vh + env(safe-area-inset-bottom));z-index:2;text-align:center;pointer-events:none;color:rgba(215,222,255,.8);font-size:15px;letter-spacing:.04em;transition:opacity .4s}
+#hint i{display:block;width:12px;height:12px;margin:12px auto 0;border-right:1.5px solid currentColor;border-bottom:1.5px solid currentColor;transform:rotate(45deg);animation:bob 1.8s ease-in-out infinite}
+@keyframes bob{0%,100%{transform:translateY(0) rotate(45deg);opacity:.5}50%{transform:translateY(8px) rotate(45deg);opacity:1}}
+#dots{position:fixed;right:max(12px,env(safe-area-inset-right));top:50%;transform:translateY(-50%);z-index:2;display:flex;flex-direction:column;gap:10px;pointer-events:none}
+#dots b{width:5px;height:5px;border-radius:50%;background:rgba(220,225,255,.25);transition:background .4s,transform .4s}
+#dots b.on{background:rgba(255,240,250,.9);transform:scale(1.4)}
+</style>
+<canvas id="sky"></canvas>
+<div id="hint">листай вниз<i></i></div>
+<div id="dots"><b></b><b></b><b></b><b></b><b></b><b></b></div>
+<main><section></section><section></section><section></section><section></section><section></section><section></section></main>
+
+<script>
+{
+const cvs = document.getElementById('sky');
+const ctx = cvs.getContext('2d');
+const bg = document.createElement('canvas');
+const fg = document.createElement('canvas');
+const hint = document.getElementById('hint');
+const dots = [...document.querySelectorAll('#dots b')];
+const WORDS = ['Влада', 'Я', 'Тебя', 'Люблю', null]; // null = сердце
+const FONT = 'Comfortaa, "Trebuchet MS", "Segoe UI", sans-serif';
+
+let W = 0, H = 0, DPR = 1, N = 600, secH = 1, fontsOk = false;
+let parts = [], tw = [], targets = [], shoots = [], nextShoot = 2.5;
+let touch = null;
+
+const rnd = (a, b) => a + Math.random() * (b - a);
+const clamp = (v, a, b) => v < a ? a : v > b ? b : v;
+const sstep = (a, b, v) => { v = clamp((v - a) / (b - a), 0, 1); return v * v * (3 - 2 * v); };
+const gauss = () => { let u = 0, v = 0; while (!u) u = Math.random(); while (!v) v = Math.random(); return Math.sqrt(-2 * Math.log(u)) * Math.cos(2 * Math.PI * v); };
+
+// реальные цвета звёзд: голубоватые, белые, жёлтые, оранжевые
+const COLORS = ['170,195,255', '205,220,255', '255,255,255', '255,240,212', '255,210,165'];
+const pickC = () => { const r = Math.random(); return r < .1 ? 0 : r < .28 ? 1 : r < .8 ? 2 : r < .93 ? 3 : 4; };
+
+function sprite(c) {
+  const s = document.createElement('canvas'); s.width = s.height = 64;
+  const g = s.getContext('2d');
+  const gr = g.createRadialGradient(32, 32, 0, 32, 32, 32);
+  gr.addColorStop(0, 'rgba(255,255,255,1)');
+  gr.addColorStop(0.06, `rgba(${c},0.95)`);
+  gr.addColorStop(0.16, `rgba(${c},0.35)`);
+  gr.addColorStop(0.4, `rgba(${c},0.07)`);
+  gr.addColorStop(1, `rgba(${c},0)`);
+  g.fillStyle = gr; g.fillRect(0, 0, 64, 64);
+  return s;
+}
+const SPR = COLORS.map(sprite);
+const SPR_PINK = sprite('255,120,165');
+const SPIKE = (() => {
+  const s = document.createElement('canvas'); s.width = s.height = 128;
+  const g = s.getContext('2d');
+  for (const [w, h] of [[128, 1.6], [1.6, 128]]) {
+    const gr = w > h ? g.createLinearGradient(0, 0, 128, 0) : g.createLinearGradient(0, 0, 0, 128);
+    gr.addColorStop(0, 'rgba(220,230,255,0)'); gr.addColorStop(.5, 'rgba(235,240,255,.9)'); gr.addColorStop(1, 'rgba(220,230,255,0)');
+    g.fillStyle = gr; g.fillRect(64 - w / 2, 64 - h / 2, w, h);
+  }
+  return s;
+})();
+
+function newPart() {
+  return {
+    hx: rnd(.03, .97) * W, hy: rnd(.03, .86) * H, x: 0, y: 0,
+    r: rnd(.75, 1.35), c: Math.random() < .7 ? 2 : (Math.random() < .5 ? 3 : 1),
+    ph: rnd(0, 6.28), sp: rnd(1, 3.2), dl: rnd(0, .4), k: rnd(.035, .075), f: 0
+  };
+}
+
+function setup() {
+  const nW = innerWidth, nH = innerHeight;
+  if (W && Math.abs(nW - W) < 2 && Math.abs(nH - H) < 140) { secH = document.querySelector('section').offsetHeight || H; return; }
+  const oW = W, oH = H;
+  W = nW; H = nH; DPR = Math.min(devicePixelRatio || 1, 2);
+  cvs.width = Math.round(W * DPR); cvs.height = Math.round(H * DPR);
+  cvs.style.width = W + 'px'; cvs.style.height = H + 'px';
+  secH = document.querySelector('section').offsetHeight || H;
+  N = Math.round(clamp(W * H / 500, 560, 1150));
+
+  if (oW) for (const p of parts) { p.hx *= W / oW; p.hy *= H / oH; p.x *= W / oW; p.y *= H / oH; }
+  while (parts.length < N) { const p = newPart(); p.x = p.hx; p.y = p.hy; parts.push(p); }
+  parts.length = N;
+
+  tw = [];
+  const nt = Math.round(clamp(W * H / 1000, 260, 1000));
+  for (let i = 0; i < nt; i++) {
+    const big = Math.random() < .035;
+    tw.push({
+      x: Math.random() * W, y: Math.random() * H * .93,
+      r: big ? rnd(1.3, 2.1) : rnd(.35, 1.05), c: pickC(),
+      a: big ? rnd(.7, 1) : rnd(.3, .9), sp: rnd(.8, 3.5), ph: rnd(0, 6.28), spike: big
+    });
+  }
+  buildBg(); buildFg();
+  if (fontsOk) buildTargets();
+}
+
+function buildBg() {
+  bg.width = cvs.width; bg.height = cvs.height;
+  const g = bg.getContext('2d'); g.setTransform(DPR, 0, 0, DPR, 0, 0);
+  let gr = g.createLinearGradient(0, 0, 0, H);
+  gr.addColorStop(0, '#010208'); gr.addColorStop(.45, '#030716'); gr.addColorStop(.78, '#09102e'); gr.addColorStop(1, '#1b1b46');
+  g.fillStyle = gr; g.fillRect(0, 0, W, H);
+
+  // Млечный Путь
+  const ax = -.3 * W, ay = .66 * H, bx = 1.3 * W, by = -.18 * H;
+  const lx = bx - ax, ly = by - ay, L = Math.hypot(lx, ly), nx = -ly / L, ny = lx / L;
+  const BW = Math.min(W, H) * .17 + Math.max(W, H) * .035;
+  const sc = Math.min(W, H) / 400;
+  const off = (t, s) => gauss() * BW * s + Math.sin(t * 6.5) * BW * .28;
+  const MW = ['110,130,255', '160,140,255', '255,215,190', '140,190,255', '200,170,255', '255,190,210'];
+  g.globalCompositeOperation = 'lighter';
+  for (let i = 0; i < 380; i++) {
+    const t = Math.random(), o = off(t, .5);
+    const x = ax + lx * t + nx * o, y = ay + ly * t + ny * o;
+    const R = rnd(25, 100) * sc, core = Math.exp(-(o * o) / (BW * BW * .5));
+    const c = MW[(Math.random() * MW.length) | 0], a = rnd(.01, .035) * (.35 + core);
+    const rg = g.createRadialGradient(x, y, 0, x, y, R);
+    rg.addColorStop(0, `rgba(${c},${a})`); rg.addColorStop(1, `rgba(${c},0)`);
+    g.fillStyle = rg; g.beginPath(); g.arc(x, y, R, 0, 6.283); g.fill();
+  }
+  const nb = Math.min(16000, W * H / 28);
+  for (let i = 0; i < nb; i++) {
+    const t = Math.random(), o = off(t, .42);
+    const x = ax + lx * t + nx * o, y = ay + ly * t + ny * o, s = rnd(.35, 1.05);
+    g.fillStyle = `rgba(${COLORS[pickC()]},${Math.pow(Math.random(), 1.8) * .7})`;
+    g.fillRect(x, y, s, s);
+  }
+  // тёмные пылевые прожилки
+  g.globalCompositeOperation = 'source-over';
+  for (let i = 0; i < 110; i++) {
+    const t = Math.random(), o = gauss() * BW * .1 + Math.sin(t * 6.5) * BW * .28 + Math.sin(t * 23) * BW * .09;
+    const x = ax + lx * t + nx * o, y = ay + ly * t + ny * o, R = rnd(10, 40) * sc;
+    const rg = g.createRadialGradient(x, y, 0, x, y, R);
+    rg.addColorStop(0, 'rgba(2,3,12,0.3)'); rg.addColorStop(1, 'rgba(2,3,12,0)');
+    g.fillStyle = rg; g.beginPath(); g.arc(x, y, R, 0, 6.283); g.fill();
+  }
+  // россыпь тусклых звёзд по всему небу
+  g.globalCompositeOperation = 'lighter';
+  const nf = W * H / 130;
+  for (let i = 0; i < nf; i++) {
+    const s = rnd(.3, .95);
+    g.fillStyle = `rgba(${COLORS[pickC()]},${Math.pow(Math.random(), 2.3) * .85})`;
+    g.fillRect(Math.random() * W, Math.random() * H, s, s);
+  }
+  // свечение у горизонта
+  g.globalCompositeOperation = 'source-over';
+  gr = g.createLinearGradient(0, H * .55, 0, H);
+  gr.addColorStop(0, 'rgba(60,50,130,0)'); gr.addColorStop(.7, 'rgba(80,60,150,.16)'); gr.addColorStop(1, 'rgba(150,90,160,.3)');
+  g.fillStyle = gr; g.fillRect(0, 0, W, H);
+  // виньетка
+  gr = g.createRadialGradient(W / 2, H * .45, Math.min(W, H) * .3, W / 2, H * .45, Math.max(W, H) * .85);
+  gr.addColorStop(0, 'rgba(0,0,0,0)'); gr.addColorStop(1, 'rgba(0,0,0,.5)');
+  g.fillStyle = gr; g.fillRect(0, 0, W, H);
+}
+
+function buildFg() {
+  fg.width = cvs.width; fg.height = cvs.height;
+  const g = fg.getContext('2d'); g.setTransform(DPR, 0, 0, DPR, 0, 0);
+  const sc = Math.min(W, H) / 400;
+  const layers = [
+    { base: .875, amp: .035, col: '#070a1d', rim: 'rgba(130,120,210,.12)' },
+    { base: .935, amp: .028, col: '#020309', rim: 'rgba(110,100,180,.08)' }
+  ];
+  for (const Ly of layers) {
+    const s1 = rnd(0, 6), s2 = rnd(0, 6), s3 = rnd(0, 6), pts = [];
+    for (let x = 0; x <= W + 4; x += 4) {
+      const u = x / W;
+      pts.push([x, H * (Ly.base - Ly.amp * (.55 * Math.sin(u * 3.1 + s1) + .3 * Math.sin(u * 7.3 + s2) + .15 * Math.sin(u * 17 + s3)))]);
+    }
+    g.beginPath(); g.moveTo(0, H); for (const [x, y] of pts) g.lineTo(x, y); g.lineTo(W, H); g.closePath();
+    g.fillStyle = Ly.col; g.fill();
+    g.beginPath(); pts.forEach(([x, y], i) => i ? g.lineTo(x, y) : g.moveTo(x, y));
+    g.strokeStyle = Ly.rim; g.lineWidth = 1; g.stroke();
+    Ly.pts = pts;
+  }
+  // ёлочки на ближнем холме
+  const pts = layers[1].pts;
+  g.fillStyle = '#020309';
+  let x = rnd(0, 30);
+  while (x < W) {
+    const cluster = Math.random() < .45;
+    const n = cluster ? (2 + (Math.random() * 4 | 0)) : 1;
+    for (let j = 0; j < n; j++) {
+      const tx = x + j * rnd(5, 10) * sc;
+      const gy = pts[clamp(Math.round(tx / 4), 0, pts.length - 1)][1] + 2;
+      const h = rnd(10, 30) * sc, w = h * rnd(.32, .42);
+      g.beginPath(); g.moveTo(tx, gy - h);
+      for (let k = 1; k <= 4; k++) { const yy = gy - h + h * k / 4.4, ww = w * k / 4; g.lineTo(tx + ww, yy); g.lineTo(tx + ww * .45, yy); }
+      g.lineTo(tx + w * .12, gy); g.lineTo(tx - w * .12, gy);
+      for (let k = 4; k >= 1; k--) { const yy = gy - h + h * k / 4.4, ww = w * k / 4; g.lineTo(tx - ww * .45, yy); g.lineTo(tx - ww, yy); }
+      g.closePath(); g.fill();
+    }
+    x += rnd(25, 110) * sc;
+  }
+}
+
+// --- точки для надписей ---
+const CY = () => H * .42;
+function drawWord(g, w) {
+  const maxW = W * .84, capH = w.length === 1 ? H * .36 : H * .2;
+  g.font = `700 200px ${FONT}`;
+  const fs = Math.min(200 * maxW / g.measureText(w).width, capH, w.length === 1 ? W * .8 : 9999);
+  g.font = `700 ${fs}px ${FONT}`;
+  g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillStyle = '#fff';
+  g.fillText(w, W / 2, CY());
+}
+function drawHeart(g) {
+  const S = Math.min(W * .8, H * .46) / 34, cx = W / 2, cy = CY() + S;
+  g.beginPath();
+  for (let i = 0; i <= 200; i++) {
+    const t = i / 200 * 6.2832, s = Math.sin(t);
+    const x = 16 * s * s * s, y = 13 * Math.cos(t) - 5 * Math.cos(2 * t) - 2 * Math.cos(3 * t) - Math.cos(4 * t);
+    i ? g.lineTo(cx + x * S, cy - y * S) : g.moveTo(cx + x * S, cy - y * S);
+  }
+  g.fillStyle = '#fff'; g.fill();
+}
+function sample(draw, minStep) {
+  const c = document.createElement('canvas'); c.width = W; c.height = H;
+  const g = c.getContext('2d', { willReadFrequently: true });
+  draw(g);
+  const d = g.getImageData(0, 0, W, H).data;
+  let area = 0;
+  for (let i = 3; i < d.length; i += 8) if (d[i] > 128) area++;
+  area *= 2;
+  const step = Math.max(Math.sqrt(area / N) * 1.02, minStep), j = step * .22, pts = [];
+  let row = 0;
+  for (let y = step / 2; y < H; y += step, row++) {
+    for (let x = (row % 2 ? step / 2 : 0) + step / 4; x < W; x += step) {
+      if (d[((y | 0) * W + (x | 0)) * 4 + 3] > 128) pts.push([x + rnd(-j, j), y + rnd(-j, j)]);
+    }
+  }
+  for (let i = pts.length - 1; i > 0; i--) { const k = Math.random() * (i + 1) | 0; [pts[i], pts[k]] = [pts[k], pts[i]]; }
+  return pts.slice(0, N);
+}
+function buildTargets() { targets = WORDS.map(w => w ? sample(g => drawWord(g, w), Math.max(5.2, Math.min(W, H) / 70)) : sample(drawHeart, 3.2)); }
+
+// --- касания: звёзды разбегаются от пальца ---
+const setT = (x, y) => { touch = { x, y }; };
+addEventListener('touchstart', e => { const t = e.touches[0]; setT(t.clientX, t.clientY); }, { passive: true });
+addEventListener('touchmove', e => { const t = e.touches[0]; setT(t.clientX, t.clientY); }, { passive: true });
+addEventListener('touchend', () => { touch = null; }, { passive: true });
+addEventListener('mousemove', e => setT(e.clientX, e.clientY));
+document.addEventListener('mouseleave', () => { touch = null; });
+addEventListener('resize', setup);
+
+// --- кадр ---
+let last = performance.now(), time = 0, heartMix = 0, glow = 0, curDot = -1;
+function frame(now) {
+  const dt = Math.min(50, now - last); last = now; time += dt / 1000;
+  const sc = dt / 16.667;
+  const t = scrollY / secH, k = Math.round(t), d = Math.abs(t - k);
+  const f = 1 - sstep(.06, .42, d);
+  const pi = k - 1, tg = targets[pi] || null, isHeart = pi === WORDS.length - 1;
+
+  hint.style.opacity = clamp(1 - t * 3, 0, 1);
+  const di = clamp(k, 0, dots.length - 1);
+  if (di !== curDot) { dots.forEach((b, i) => b.classList.toggle('on', i === di)); curDot = di; }
+  heartMix += ((isHeart ? f : 0) - heartMix) * .05 * sc;
+  glow += ((tg ? f : 0) - glow) * .04 * sc;
+
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.globalCompositeOperation = 'source-over'; ctx.globalAlpha = 1;
+  ctx.drawImage(bg, 0, 0);
+  ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+  ctx.globalCompositeOperation = 'lighter';
+
+  const cx = W / 2, cy = CY();
+  if (glow > .01) {
+    const R = Math.min(W, H) * .6, m = heartMix;
+    const col = [120 + 135 * m, 120 - 30 * m, 255 - 105 * m].map(Math.round).join(',');
+    const gr = ctx.createRadialGradient(cx, cy, 0, cx, cy, R);
+    gr.addColorStop(0, `rgba(${col},${.11 * glow})`); gr.addColorStop(1, `rgba(${col},0)`);
+    ctx.globalAlpha = 1; ctx.fillStyle = gr; ctx.fillRect(0, 0, W, H);
+  }
+
+  // мерцающие звёзды неба
+  for (const s of tw) {
+    const a = clamp(s.a * (.62 + .25 * Math.sin(time * s.sp + s.ph) + .13 * Math.sin(time * s.sp * 2.7 + s.ph * 1.3)), 0, 1);
+    const D = s.r * 20;
+    ctx.globalAlpha = a; ctx.drawImage(SPR[s.c], s.x - D / 2, s.y - D / 2, D, D);
+    if (s.spike) { const S = s.r * 30; ctx.globalAlpha = a * .45; ctx.drawImage(SPIKE, s.x - S / 2, s.y - S / 2, S, S); }
+  }
+
+  // звёзды, которые складываются в слова
+  const bt = time * 2.4;
+  const beat = isHeart ? 1 + .045 * Math.pow(Math.max(0, Math.sin(bt)), 12) + .03 * Math.pow(Math.max(0, Math.sin(bt - .55)), 12) : 1;
+  const TR = 75, TR2 = TR * TR;
+  for (let i = 0; i < parts.length; i++) {
+    const p = parts[i];
+    const hx = p.hx + Math.sin(time * .13 + p.ph) * 4, hy = p.hy + Math.cos(time * .11 + p.ph * 1.7) * 3;
+    let fi = 0, tx = hx, ty = hy;
+    if (tg && i < tg.length) {
+      fi = sstep(p.dl, p.dl + .55, f);
+      let gx = tg[i][0], gy = tg[i][1];
+      if (isHeart) { gx = cx + (gx - cx) * beat; gy = cy + (gy - cy) * beat; }
+      gx += Math.sin(time * 1.3 + p.ph) * .6; gy += Math.cos(time * 1.1 + p.ph) * .6;
+      tx = hx + (gx - hx) * fi; ty = hy + (gy - hy) * fi;
+    }
+    const kk = Math.min(1, p.k * sc);
+    p.x += (tx - p.x) * kk; p.y += (ty - p.y) * kk;
+    if (touch) {
+      const dx = p.x - touch.x, dy = p.y - touch.y, q = dx * dx + dy * dy;
+      if (q < TR2 && q > .01) { const dd = Math.sqrt(q), pw = (1 - dd / TR) * 5 * sc; p.x += dx / dd * pw; p.y += dy / dd * pw; }
+    }
+    p.f += (fi - p.f) * Math.min(1, .08 * sc);
+    const a = clamp((.5 + .5 * p.f) * (.72 + .28 * Math.sin(time * p.sp + p.ph)) + .12 * p.f, 0, 1);
+    const D = p.r * (1 + .12 * p.f) * 17, hm = heartMix * p.f;
+    if (hm < .98) { ctx.globalAlpha = a * (1 - hm); ctx.drawImage(SPR[p.c], p.x - D / 2, p.y - D / 2, D, D); }
+    if (hm > .02) { ctx.globalAlpha = a * hm; ctx.drawImage(SPR_PINK, p.x - D / 2, p.y - D / 2, D, D); }
+  }
+
+  // падающие звёзды
+  if (time > nextShoot) {
+    nextShoot = time + rnd(3.5, 9);
+    const dir = Math.random() < .5 ? 1 : -1, ang = rnd(.3, .65), sp = rnd(650, 1000) * Math.max(.7, Math.min(W, H) / 450);
+    shoots.push({ x: dir > 0 ? rnd(-.05, .6) * W : rnd(.4, 1.05) * W, y: rnd(.02, .4) * H, vx: Math.cos(ang) * dir * sp, vy: Math.sin(ang) * sp, sp, life: 0, max: rnd(.55, 1), len: rnd(90, 170) });
+  }
+  ctx.lineCap = 'round';
+  shoots = shoots.filter(s => {
+    s.life += dt / 1000; s.x += s.vx * dt / 1000; s.y += s.vy * dt / 1000;
+    if (s.life > s.max) return false;
+    const a = Math.sin(Math.PI * s.life / s.max), tx = s.x - s.vx / s.sp * s.len, ty = s.y - s.vy / s.sp * s.len;
+    const gr = ctx.createLinearGradient(s.x, s.y, tx, ty);
+    gr.addColorStop(0, `rgba(255,255,255,${a})`); gr.addColorStop(.3, `rgba(200,215,255,${a * .4})`); gr.addColorStop(1, 'rgba(180,200,255,0)');
+    ctx.globalAlpha = 1; ctx.strokeStyle = gr; ctx.lineWidth = 1.4;
+    ctx.beginPath(); ctx.moveTo(s.x, s.y); ctx.lineTo(tx, ty); ctx.stroke();
+    ctx.globalAlpha = a; ctx.drawImage(SPR[1], s.x - 8, s.y - 8, 16, 16);
+    return true;
+  });
+
+  ctx.globalCompositeOperation = 'source-over'; ctx.globalAlpha = 1;
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.drawImage(fg, 0, 0);
+  requestAnimationFrame(frame);
+}
+
+setup();
+requestAnimationFrame(frame);
+const fontLoad = document.fonts ? Promise.all([document.fonts.load(`700 100px Comfortaa`, 'ВладаЯТебяЛюблю'), document.fonts.load(`400 15px Comfortaa`, 'листай')]) : Promise.resolve();
+Promise.race([fontLoad, new Promise(r => setTimeout(r, 2500))]).catch(() => {}).then(() => { fontsOk = true; buildTargets(); });
+}
+</script>
+</body>
+</html>
